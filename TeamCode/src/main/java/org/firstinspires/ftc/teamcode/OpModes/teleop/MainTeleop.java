@@ -1,109 +1,106 @@
 package org.firstinspires.ftc.teamcode.OpModes.teleop;
 
-import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
-import com.pedropathing.follower.Follower;
+import static dev.nextftc.units.Units.Amperes;
+
 import com.pedropathing.ivy.commands.Commands;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
 
 import org.firstinspires.ftc.teamcode.Robot;
-import org.firstinspires.ftc.teamcode.pedro.Constants;
 
 import dev.nextftc.robot.drive.DriveCommands;
 import dev.nextftc.robot.opmode.BulkReadHook;
 import dev.nextftc.robot.opmode.NextOpMode;
 import dev.nextftc.robot.opmode.NextTeleop;
 import dev.nextftc.robot.triggers.CommandGamepad;
-
-import com.acmerobotics.dashboard.FtcDashboard;
-import com.acmerobotics.dashboard.telemetry.MultipleTelemetry;
+import dev.nextftc.telemetry.Telemetry;
 
 @NextTeleop(name = "TeleOp Principal", group = "TeleOp")
 public class MainTeleop extends NextOpMode {
 
     private final Robot robot;
     private final CommandGamepad driver;
-    private Follower follower;
-    private RobotState lastState = null;
-
-    private final FtcDashboard dashboard = FtcDashboard.getInstance();
+    private VoltageSensor batteryVoltageSensor;
 
     public MainTeleop(Robot robot) {
         super(robot, BulkReadHook.INSTANCE);
         this.robot = robot;
         this.driver = new CommandGamepad(gamepad1);
+
+        // Configura o NextPinpoint e a NextLimelight no INIT
+        robot.drivetrain.initPinpoint(true);
+        robot.limelight.initVision(hardwareMap);
     }
-
-
 
     @Override
     public void start() {
-        follower = Constants.create(hardwareMap);
+        batteryVoltageSensor = hardwareMap.voltageSensor.iterator().hasNext()
+                ? hardwareMap.voltageSensor.iterator().next()
+                : null;
 
-        // 1. Tração Mecanum
-        DriveCommands.mecanumDriveFieldCentric(
-                robot.drivetrain.leftFront,
-                robot.drivetrain.rightFront,
-                robot.drivetrain.leftBack,
-                robot.drivetrain.rightBack,
+        // 1. Tração Mecanum Field-Centric usando o heading do NextPinpoint
+        robot.drivetrain.driveFieldCentric(
                 gamepad1,
-                () -> follower.pose().heading() + (Math.PI / 2)
+                robot.drivetrain::getHeadingRadians
         ).schedule();
 
         // 2. Slow mode no Left Bumper
-        driver.leftBumper().whileTrue(
-                Commands.infinite(() -> DriveCommands.setScalar(0.4))
-                        .setEnd(interrupted -> DriveCommands.setScalar(1.0))
-        );
+        driver.leftBumper()
+                .onTrue(Commands.instant(() -> DriveCommands.setScalar(0.4)))
+                .onFalse(Commands.instant(() -> DriveCommands.setScalar(0.8)));
 
-        // 3. Anti-Gargalo: Segurou DPAD DOWN, cospe a peça!
-        driver.dpadDown().whileTrue(
-                robot.collector.expellCollect(-0.8, -0.6)
-        );
-
-        // 4. Inicia a Máquina de Estados no início do PLAY
-        agendarEstadoAtual();
-    }
-
-    private void agendarEstadoAtual() {
+        // 3. Anti-Gargalo: Segurou DPAD DOWN cospe a peça; ao soltar retorna imediatamente ao estado ativo
         robot.handleState(
                 () -> gamepad1.x,
                 () -> gamepad1.dpad_down
         ).schedule();
-        lastState = robot.currentState;
+
+        // 4. Botão Back opcional para zerar a frente do Field-Centric em quadra
+        //driver.back().onTrue(Commands.instant(robot.drivetrain.pinpoint::resetPosAndIMU));
     }
 
     @Override
     public void periodic() {
-        // Atualiza o Pedro Pathing em
-        follower.update();
+        // Telemetria unificada NextFTC 0.4.0 -> Driver Station + .wpilog + AdvantageScope (NT4)
+        Telemetry.log("/Robot/State", robot.getCurrentState().name());
+        if (batteryVoltageSensor != null) {
+            Telemetry.log("/Robot/BatteryV", batteryVoltageSensor.getVoltage());
+        }
+        Telemetry.log("/Robot/HeadingDeg", Math.toDegrees(robot.drivetrain.getHeadingRadians()));
 
-        // Se o estado mudou (ex: de COLLECT para PREPARE ou SHOOT), agenda o novo estado:
-        /*if (robot.currentState != lastState) {
-            agendarEstadoAtual();
-        }*/
+        Telemetry.log("/Launcher/State", robot.launcher.getState().name());
+        Telemetry.log("/Launcher/TargetRPM", robot.launcher.getTargetRPM());
+        Telemetry.log("/Launcher/CurrentRPM", robot.launcher.getCurrentRPM());
+        Telemetry.log("/Launcher/Ready", robot.launcher.isReady());
 
-        // Telemetrias atualizando 100% em tempo real:
-        telemetry.addData("Estado do Robô", robot.getCurrentState());
-        telemetry.addData("Status", "NextFTC Ativo!");
-        telemetry.addData("Lançador Estado", robot.launcher.getState());
-        telemetry.addData("Lançador RPM Alvo", "%.0f RPM", robot.launcher.getTargetRPM());
-        telemetry.addData("Lançador RPM Real", "%.0f RPM", robot.launcher.getCurrentRPM());
-        telemetry.addData("Lançador Pronto?", robot.launcher.isReady() ? "SIM (LIVRE)" : "AGUARDE");
+        Telemetry.log("/Collector/M1CurrentA", robot.collector.collectMotor1.getCurrent().into(Amperes));
+        Telemetry.log("/Collector/M2CurrentA", robot.collector.collectMotor2.getCurrent().into(Amperes));
+        Telemetry.log("/Collector/M1Stalled", robot.collector.isMotor1Stalled());
+        Telemetry.log("/Collector/M2Stalled", robot.collector.isMotor2Stalled());
+        Telemetry.log("/Collector/M2Loaded", robot.collector.isMotor2Loaded());
+        Telemetry.log("/Collector/Full", robot.collector.isFull());
+        Telemetry.log("/Collector/Expelling", gamepad1.dpad_down);
 
-        TelemetryPacket packet = new TelemetryPacket();
-        packet.put("M1 Corrente (A)", robot.collector.collectMotor1.getCurrent().getMagnitude());
-        packet.put("M2 Corrente (A)", robot.collector.collectMotor2.getCurrent().getMagnitude());
-        packet.put("Bolinha 1 Presa", robot.collector.isMotor1Stalled() ? 3.0 : 0.0);
-        packet.put("Robo Cheio (2 Bolinhas)", robot.collector.isMotor2Stalled() ? 5.0 : 0.0);
-        packet.put("Bateria (V)", hardwareMap.voltageSensor.iterator().next().getVoltage());
-        //packet.put("Corrente M1 (A)", robot.collector.collectMotor1.getCurrent().getMagnitude());
-        //packet.put("Corrente M2 (A)", robot.collector.collectMotor2.getCurrent().getMagnitude());
-        //packet.put("Limite Corte (A)", 4.2);
-        //packet.put("Bateria (V)", hardwareMap.voltageSensor.iterator().next().getVoltage());
-        //packet.put("Stall Ativo", robot.collector.isMotor1Stalled() ? 5.0 : 0.0);
-       // dashboard.sendTelemetryPacket(packet);
+        Telemetry.log("/Vision/Connected", robot.limelight.isConnected());
+        Telemetry.log("/Vision/Status", robot.limelight.getDiagnosticStatus());
+        Telemetry.log("/Vision/Pipeline", robot.limelight.getLastPipelineIndex());
+        Telemetry.log("/Vision/HasTarget", robot.limelight.hasLiveTarget());
+        Telemetry.log("/Vision/UsingMemory", robot.limelight.isUsingMemoryFallback());
+        double distanceM = robot.limelight.getDistanceMeters();
+        Telemetry.log("/Vision/TagId", robot.limelight.getLastTagId());
+        Telemetry.log("/Vision/HiveGroup", robot.limelight.getLastActiveGroup());
+        Telemetry.log("/Vision/DistanceM", Double.isNaN(distanceM) ? -1.0 : distanceM);
+        Telemetry.log("/Vision/TxDeg", robot.limelight.getLastTxDeg());
+        Telemetry.log("/Vision/TyDeg", robot.limelight.getLastTyDeg());
+        Telemetry.log("/Vision/TableRPM", robot.limelight.getTargetRpm());
     }
 
     @Override
     public void end() {
+        robot.collector.stopMotorsNow();
+        robot.launcher.stop();
+        robot.currentState = RobotState.COLLECT;
+        robot.drivetrain.disablePinpoint();
+        robot.limelight.stopVision();
+        DriveCommands.setScalar(1.0);
     }
 }

@@ -1,37 +1,32 @@
 package org.firstinspires.ftc.teamcode.mechanisms;
 
-import static com.pedropathing.ivy.commands.Commands.instant;
 import static com.pedropathing.ivy.commands.Commands.waitMs;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 
+import com.acmerobotics.dashboard.config.Config;
 import com.pedropathing.ivy.Command;
-import dev.nextftc.hardware.actuators.NextCRServo;
+
+import dev.nextftc.hardware.actuators.NextServo;
 import dev.nextftc.robot.Mechanism;
 
+@Config
 public class LauncherServo implements Mechanism {
 
-    public final NextCRServo shootServo = new NextCRServo("ShootServo");
+    // Ajuste conforme os limites programados no servo (0.0 a 1.0)
+    public static double OPEN_POSITION = 1;
+    public static double CLOSE_POSITION = 0.5;
 
-    // Tempo de movimento em milissegundos (ajuste conforme a mecânica)
-    private final long TEMPO_MOVIMENTO_MS = 350;
+    public final NextServo shootServo = new NextServo("ShootServo");
 
     public Command openShooter() {
-        return sequential(
-                instant(() -> shootServo.setPower(1.0)),
-                waitMs(TEMPO_MOVIMENTO_MS),
-                instant(() -> shootServo.setPower(0.0))
-        );
+        return instant(() -> shootServo.setPosition(OPEN_POSITION));
     }
 
     public Command closeShooter() {
-        return sequential(
-                instant(() -> shootServo.setPower(-1.0)),
-                waitMs(200),
-                instant(() -> shootServo.setPower(0.0))
-        );
+        return instant(() -> shootServo.setPosition(CLOSE_POSITION));
     }
 
-    public Command stopShooter() {
-        return instant(() -> shootServo.setPower(0.0));
+    public Command setPositionCommand(double position) {
+        return instant(() -> shootServo.setPosition(position));
     }
 }

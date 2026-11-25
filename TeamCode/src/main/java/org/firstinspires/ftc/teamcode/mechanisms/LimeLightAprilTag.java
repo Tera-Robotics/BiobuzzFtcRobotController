@@ -65,12 +65,10 @@ public class LimeLightAprilTag extends LinearOpMode {
         limelight.stop();
     }
     public double calculateDistance(double tyDegrees) {
-        // Ângulo total (a1 + a2)
         double totalAngleDegrees = CAMERA_ANGLE_DEGREES + tyDegrees;
-        // O Math.tan do Java exige o ângulo em radianos!
+        // o Math.tan do Java exige o angulo em radianos
         double totalAngleRadians = Math.toRadians(totalAngleDegrees);
         double heightDifference = TARGET_HEIGHT_METERS - CAMERA_HEIGHT_METERS;
-        // Evita divisão por zero ou tangentes inválidas
         double tangent = Math.tan(totalAngleRadians);
         return heightDifference / tangent;
     }
