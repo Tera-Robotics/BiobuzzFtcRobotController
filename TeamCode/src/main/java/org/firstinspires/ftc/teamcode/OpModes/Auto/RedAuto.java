@@ -1,76 +1,156 @@
 
 package org.firstinspires.ftc.teamcode.OpModes.Auto;
 
-import com.pedropathing.api.Paths;
-import com.qualcomm.robotcore.eventloop.opmode.OpMode;
-import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
-import com.pedropathing.follower.Follower;
-import org.firstinspires.ftc.teamcode.pedro.Constants;
-import com.pedropathing.api.PoseFactory;
-import com.pedropathing.math.Pose;
-import static com.pedropathing.api.Paths.*;
-import com.pedropathing.paths.Path;
-import com.pedropathing.ivy.Scheduler;
-import static com.pedropathing.ivy.Scheduler.schedule;
 import static com.pedropathing.ivy.commands.Commands.waitMs;
+import static com.pedropathing.ivy.groups.Groups.deadline;
+import static com.pedropathing.ivy.groups.Groups.parallel;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
+import static com.pedropathing.ivy.pedro.PedroCommands.hold;
 
-@Autonomous
-public class RedAuto extends OpMode {
-    private Follower follower;
-    private final PoseFactory p = PoseFactory.degrees();
+import com.pedropathing.api.Paths;
+import com.pedropathing.api.PoseFactory;
+import com.pedropathing.follower.Follower;
+import com.pedropathing.math.Pose;
+import com.pedropathing.paths.Path;
 
-    private final Pose startPose = p.of(56, 8
-            , 90);
-    private final Pose flower = p.of(20.095289079229122, 48.90792291220555, 180);
+import org.firstinspires.ftc.teamcode.Robot;
+import org.firstinspires.ftc.teamcode.mechanisms.LauncherServo;
+import org.firstinspires.ftc.teamcode.pedro.Constants;
 
-    private final Pose point2Control1 = p.of(54.39293361884366, 94.24197002141327, 0);
-    private final Pose point2Control2 = p.of(1.3715203426124227, 105.68950749464668, 0);
+import dev.nextftc.robot.opmode.BulkReadHook;
+import dev.nextftc.robot.opmode.NextAutonomous;
+import dev.nextftc.robot.opmode.NextOpMode;
+import dev.nextftc.robot.opmode.OpModeHook;
+import dev.nextftc.telemetry.Telemetry;
 
-    private final Pose secondTip = p.of(40.33511777301926, 118.035, -65);
+@NextAutonomous(name = "Red Auto", group = "Auto", preselectTeleop = "TeleOp Principal")
+public class RedAuto extends NextOpMode {
+    private static final double GARDEN_COLLECT_WAIT_MS = 1500.0;
 
-    private final Pose redPark = p.of(9.884368308351185, 106.93468950749465, 3);
+    private final Robot robot;
+    private final Follower follower;
+    private final PoseFactory poseFactory = PoseFactory.degrees();
 
-    private Path park() {
-        return line(startPose, flower).linear(startPose, flower);
-    }
+    private final Pose start = poseFactory.of(56, 8, 270);
+    private final Pose shootPositionLeftHive = poseFactory.of(56, 14, 270);
+    private final Pose leftGarden = poseFactory.of(22.745, 5.56, 180);
+    private final Pose collectGardenPollens = poseFactory.of(12.5, 5.56, 180);
+    private final Pose shootPositionLeftHive2 = poseFactory.of(38.5, 119.65,121);
+    private final Pose leftPark = poseFactory.of(8.5, 90, 0);
 
-    public Path path2() {
-        return line(flower,secondTip).linear(flower,secondTip);
-    }
+    public RedAuto(Robot robot) {
+        super(robot, BulkReadHook.INSTANCE, createCleanupHook(robot));
+        this.robot = robot;
 
-    public Path pathFinal() {
-        return line (secondTip, redPark).linear(secondTip, redPark);
-    }
+        robot.launcherServo.shootServo.setPosition(LauncherServo.CLOSE_POSITION);
+        robot.limelight.initVision(hardwareMap);
 
-@Override
-    public void init() {
-        Scheduler.reset();
         follower = Constants.create(hardwareMap);
-        follower.setPose(startPose);
+        follower.setPose(start);
     }
 
+    private static OpModeHook createCleanupHook(Robot robot) {
+        return new OpModeHook() {
+            @Override
+            public void beforeStart() {
+                robot.bindMechanismMotorsOnly();
+            }
 
+            @Override
+            public void afterEnd() {
+                robot.collector.stopMotorsNow();
+                robot.launcher.stop();
+                robot.limelight.stopVision();
+                robot.restoreAllMotors();
+            }
+        };
+    }
 
+    private static Path linearPath(Pose from, Pose to) {
+        return Paths.line(from, to).linear(from, to);
+    }
+
+    public Path hive1() {
+        return linearPath(start, shootPositionLeftHive);
+    }
+
+    public Path toGarden() {
+        return linearPath(shootPositionLeftHive, leftGarden)
+                .with(Constants.foresightConfig.maxPathSpeed.at(0.6));
+
+    }
+    public Path collectGardenBalls() {
+        return linearPath(leftGarden, collectGardenPollens)
+        .with(Constants.foresightConfig.maxPathSpeed.at(0.26));
+    }
+    public Path gardenToHive2() {
+        return linearPath(collectGardenPollens, shootPositionLeftHive2);
+    }
+
+    public Path hiveToPark() {
+        return linearPath(shootPositionLeftHive2, leftPark);
+    }
     @Override
     public void start() {
-        schedule(
-                sequential(
-                        follow(follower, park()),
-                        waitMs(3000), // ⏱️ Espera 3000ms
-                        follow(follower, path2()),
-                        waitMs(3000),
-                        follow(follower, pathFinal())
+        sequential(
+                robot.launcherServo.closeShooter(),
+                deadline(
+                        follow(follower, hive1()),
+                        robot.lowCollectAuto(),
+                        robot.launcher.followRpmCommand(robot.limelight::getTargetRpm)
+                ),
+                hold(follower, shootPositionLeftHive),
+                robot.collector.stopCollector(),
+                waitMs(200),
+                robot.shootAuto(),
 
-                )
-        );
+                // Mantém o coletor ligado durante o trajeto e por mais alguns segundos parado em leftGarden
+                deadline(
+                        sequential(
+                                follow(follower, toGarden()),
+                                follow(follower,collectGardenBalls()),
+                                hold(follower, collectGardenPollens),
+                                waitMs(GARDEN_COLLECT_WAIT_MS)
+                        ),
+                        robot.collectAuto()
+                ),
+                robot.collector.stopCollector(),
+
+                deadline(
+                        follow(follower, gardenToHive2()),
+                        robot.lowCollectAuto(),
+                        robot.launcher.followRpmCommand(robot.limelight::getTargetRpm)
+                ),
+                hold(follower, shootPositionLeftHive2),
+                robot.collector.stopCollector(),
+                waitMs(200),
+                robot.shootAuto(),
+
+                follow(follower, hiveToPark())
+
+        ).schedule();
     }
 
     @Override
-    public void loop() {
+    public void periodic() {
         follower.update();
-        Scheduler.execute();
+
+        Pose pose = follower.pose();
+        Telemetry.log("/Auto/PoseX", pose.x());
+        Telemetry.log("/Auto/PoseY", pose.y());
+        Telemetry.log("/Auto/HeadingDeg", Math.toDegrees(pose.heading()));
+        Telemetry.log("/Launcher/State", robot.launcher.getState().name());
+        Telemetry.log("/Launcher/TargetRPM", robot.launcher.getTargetRPM());
+        Telemetry.log("/Launcher/CurrentRPM", robot.launcher.getCurrentRPM());
+        Telemetry.log("/Launcher/Ready", robot.launcher.isReady());
+        Telemetry.log("/Vision/HasTarget", robot.limelight.hasLiveTarget());
+        Telemetry.log("/Vision/UsingMemory", robot.limelight.isUsingMemoryFallback());
+        Telemetry.log("/Vision/LiveFrames", robot.limelight.getLiveFramesCount());
+        Telemetry.log("/Vision/TagId", robot.limelight.getLastTagId());
+        double dist = robot.limelight.getDistanceMeters();
+        Telemetry.log("/Vision/DistanceM", Double.isNaN(dist) ? -1.0 : dist);
+        Telemetry.log("/Vision/TableRPM", robot.limelight.getTargetRpm());
     }
 }
 

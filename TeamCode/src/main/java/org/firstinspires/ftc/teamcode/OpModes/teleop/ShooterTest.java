@@ -97,11 +97,13 @@ public class ShooterTest extends NextOpMode {
         double power = robot.launcher.rightLauncher.getThrottle();
 
         double distanceM = robot.limelight.getDistanceMeters();
+        double rawDistanceM = robot.limelight.getRawDistanceMeters();
         double tableRpm = robot.limelight.getTargetRpm();
 
         TelemetryPacket packet = new TelemetryPacket();
         packet.put("RPM Alvo", activeTarget);
         packet.put("RPM Tabela Limelight", tableRpm);
+        packet.put("Distancia Limelight Crua (m)", Double.isNaN(rawDistanceM) ? -1.0 : rawDistanceM);
         packet.put("Distancia Limelight (m)", Double.isNaN(distanceM) ? -1.0 : distanceM);
         packet.put("Limelight Tag Visivel (1=SIM)", robot.limelight.hasLiveTarget() ? 1.0 : 0.0);
         packet.put("RPM Encoder Direito", rightRpm);
@@ -127,7 +129,7 @@ public class ShooterTest extends NextOpMode {
                 robot.limelight.getLastPipelineType(),
                 robot.limelight.isLastRawValid() ? 1 : 0,
                 robot.limelight.getLastTyDeg());
-        telemetry.addData("Distancia (m)", Double.isNaN(distanceM) ? "---" : "%.3f m", distanceM);
+        telemetry.addData("Distancia (m)", Double.isNaN(distanceM) ? "---" : "%.3f m (crua: %.3f m)", distanceM, rawDistanceM);
         telemetry.addData("RPM Sugerido Tabela", "%.0f RPM", tableRpm);
         telemetry.addData("Estado", robot.launcher.getState());
         telemetry.addData("RPM real (Dir / Esq)", "%.0f / %.0f", rightRpm, leftRpm);

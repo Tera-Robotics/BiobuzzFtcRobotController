@@ -1,8 +1,5 @@
 package org.firstinspires.ftc.teamcode.mechanisms;
 
-import static com.pedropathing.ivy.commands.Commands.waitMs;
-import static com.pedropathing.ivy.groups.Groups.sequential;
-
 import com.acmerobotics.dashboard.config.Config;
 import com.pedropathing.ivy.Command;
 
@@ -19,14 +16,14 @@ public class LauncherServo implements Mechanism {
     public final NextServo shootServo = new NextServo("ShootServo");
 
     public Command openShooter() {
-        return instant(() -> shootServo.setPosition(OPEN_POSITION));
+        return instant(() -> shootServo.setPosition(OPEN_POSITION)).requiring(this);
     }
 
     public Command closeShooter() {
-        return instant(() -> shootServo.setPosition(CLOSE_POSITION));
+        return instant(() -> shootServo.setPosition(CLOSE_POSITION)).requiring(this);
     }
 
     public Command setPositionCommand(double position) {
-        return instant(() -> shootServo.setPosition(position));
+        return instant(() -> shootServo.setPosition(position)).requiring(this);
     }
 }

@@ -88,7 +88,7 @@ public class SensorGobildaPinpointExample extends LinearOpMode {
         the tracking point the Y (strafe) pinpointmetry pod is. forward of center is a positive number,
         backwards is a negative number.
          */
-        pinpoint.setOffsets(-84.0, -168.0, DistanceUnit.MM); //these are tuned for 3110-0002-0001 Product Insight #1
+        pinpoint.setOffsets(-3.3860093965305116, -0.1425228907367376, DistanceUnit.INCH); //these are tuned for 3110-0002-0001 Product Insight #1
 
         /*
         Set the kind of pods used by your robot. If you're using goBILDA pinpointmetry pods, select either
@@ -105,7 +105,7 @@ public class SensorGobildaPinpointExample extends LinearOpMode {
         increase when you move the robot forward. And the Y (strafe) pod should increase when
         you move the robot to the left.
          */
-        pinpoint.setEncoderDirections(EncoderDirection.FORWARD, EncoderDirection.REVERSED);
+        pinpoint.setEncoderDirections(EncoderDirection.FORWARD, EncoderDirection.FORWARD);
 
 
         /*

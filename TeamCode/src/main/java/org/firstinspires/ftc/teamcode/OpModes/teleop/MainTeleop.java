@@ -26,6 +26,9 @@ public class MainTeleop extends NextOpMode {
         this.robot = robot;
         this.driver = new CommandGamepad(gamepad1);
 
+        // Garante todos os NextMotors ativos (caso venha do RedAuto ou ShooterTest)
+        robot.restoreAllMotors();
+
         // Configura o NextPinpoint e a NextLimelight no INIT
         robot.drivetrain.initPinpoint(true);
         robot.limelight.initVision(hardwareMap);
@@ -86,8 +89,10 @@ public class MainTeleop extends NextOpMode {
         Telemetry.log("/Vision/HasTarget", robot.limelight.hasLiveTarget());
         Telemetry.log("/Vision/UsingMemory", robot.limelight.isUsingMemoryFallback());
         double distanceM = robot.limelight.getDistanceMeters();
+        double rawDistanceM = robot.limelight.getRawDistanceMeters();
         Telemetry.log("/Vision/TagId", robot.limelight.getLastTagId());
         Telemetry.log("/Vision/HiveGroup", robot.limelight.getLastActiveGroup());
+        Telemetry.log("/Vision/RawDistanceM", Double.isNaN(rawDistanceM) ? -1.0 : rawDistanceM);
         Telemetry.log("/Vision/DistanceM", Double.isNaN(distanceM) ? -1.0 : distanceM);
         Telemetry.log("/Vision/TxDeg", robot.limelight.getLastTxDeg());
         Telemetry.log("/Vision/TyDeg", robot.limelight.getLastTyDeg());

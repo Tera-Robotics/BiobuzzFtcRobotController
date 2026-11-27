@@ -39,17 +39,25 @@ public class Limelight implements Mechanism {
         ONLY_GROUP_2
     }
 
-    // Grupos da hive que balança: 30-33 (lado 1) e 34-37 (lado 2)
+    // Grupos da hive que balança: 30,33 (lado 1) e 34,37 (lado 2)
     public static TagGroupMode TAG_GROUP_MODE = TagGroupMode.AUTO_HIGHEST;
-    public static String GROUP_1_TAG_IDS = "30,31,32,33";
-    public static String GROUP_2_TAG_IDS = "34,35,36,37";
+    public static String GROUP_1_TAG_IDS = "30,33";
+    public static String GROUP_2_TAG_IDS = "34,37";
+
+    // Histerese para evitar troca constante de tag/grupo quando áreas ou ângulos oscilam
+    public static double TAG_SWITCH_AREA_RATIO = 1.25;
+    public static double GROUP_SWITCH_HYSTERESIS_DEG = 1.5;
+
+    // Filtro ágil apenas em frames inéditos da câmera: mediana curta contra picos + EMA para suavizar
+    public static int MEDIAN_FILTER_SIZE = 3;
+    public static double DISTANCE_EMA_ALPHA = 0.6;
 
     // RPM de fallback quando não há alvo válido nem leitura recente na memória
-    public static double DEFAULT_RPM = 1900.0;
+    public static double DEFAULT_RPM = 2000;
     // Teto máximo base da tabela antes do ajuste fino
-    public static double MAX_RPM = 2225.0;
+    public static double MAX_RPM = 2500;
     // Ajuste fino global extra aplicado sobre a tabela (0.0 = usa exatamente os pontos abaixo)
-    public static double RPM_OFFSET = -80.0;
+    public static double RPM_OFFSET = 10.0;
     // Tempo máximo (ms) mantendo a última distância válida caso a tag suma momentaneamente (<= 0 mantém indefinidamente)
     public static long TARGET_MEMORY_TIMEOUT_MS = 2500L;
 
@@ -60,13 +68,16 @@ public class Limelight implements Mechanism {
     public static final InterpolatingMap<Double> RPM_TABLE = InterpolatingMap.linear();
 
     static {
-        RPM_TABLE.put(1.40, 2050.0 - 100.0); // 2000 RPM
-        RPM_TABLE.put(1.66, 2050.0 - 100.0); // 2000 RPM
-        RPM_TABLE.put(1.87, 2125.0);
-        RPM_TABLE.put(2.16, 2225.0 );
+        RPM_TABLE.put(1.00, 2075.0);
+        RPM_TABLE.put(1.25, 2075.0);
+        RPM_TABLE.put(1.40, 2125.0);
+        RPM_TABLE.put(1.60, 2175.0);
+        RPM_TABLE.put(1.83, 2250.0);
+        RPM_TABLE.put(2.00, 2325.0);
     }
 
-    private final MedianFilter distanceFilter = new MedianFilter(7);
+    private int activeMedianWindow = Math.max(1, MEDIAN_FILTER_SIZE);
+    private MedianFilter distanceFilter = new MedianFilter(activeMedianWindow);
     private final Set<Integer> group1TagIds = new HashSet<>();
     private final Set<Integer> group2TagIds = new HashSet<>();
     private String lastGroup1Spec = null;
@@ -76,6 +87,8 @@ public class Limelight implements Mechanism {
     private boolean visionEnabled = false;
     private boolean hasLiveTarget = false;
     private boolean usingMemoryFallback = false;
+    private int liveFramesCount = 0;
+    private boolean awaitingFreshFrame = false;
 
     private int lastTagId = -1;
     private int lastActiveGroup = 0;
@@ -85,9 +98,12 @@ public class Limelight implements Mechanism {
     private String diagnosticStatus = "IDLE";
     private long lastPipelineSwitchAttemptMs = 0L;
 
+    private LLResult lastProcessedResult = null;
+    private double lastFrameTimestamp = Double.NaN;
     private double lastTxDeg = 0.0;
     private double lastTyDeg = 0.0;
     private double rawDistanceMeters = Double.NaN;
+    private double emaDistanceMeters = Double.NaN;
     private double filteredDistanceMeters = Double.NaN;
     private double lastValidDistanceMeters = Double.NaN;
     private double targetRpm = DEFAULT_RPM;
@@ -135,8 +151,34 @@ public class Limelight implements Mechanism {
         resetMeasurementState();
     }
 
-    public void resetMeasurementState() {
+    private void resetDistanceFilterState() {
+        syncFilterConfigIfChanged();
         distanceFilter.reset();
+        emaDistanceMeters = Double.NaN;
+        liveFramesCount = 0;
+    }
+
+    /**
+     * Descarta leituras antigas feitas em movimento para exigir frames inéditos com o robô parado.
+     */
+    public void resetForFreshReading() {
+        boolean hadLiveTarget = hasLiveTarget;
+        resetDistanceFilterState();
+        awaitingFreshFrame = hadLiveTarget;
+    }
+
+    private void syncFilterConfigIfChanged() {
+        int desiredWindow = Math.max(1, MEDIAN_FILTER_SIZE);
+        if (desiredWindow != activeMedianWindow) {
+            activeMedianWindow = desiredWindow;
+            distanceFilter = new MedianFilter(activeMedianWindow);
+            emaDistanceMeters = Double.NaN;
+        }
+    }
+
+    public void resetMeasurementState() {
+        resetDistanceFilterState();
+        awaitingFreshFrame = false;
         hasLiveTarget = false;
         usingMemoryFallback = false;
         lastTagId = -1;
@@ -145,9 +187,12 @@ public class Limelight implements Mechanism {
         lastPipelineType = "";
         lastRawValid = false;
         diagnosticStatus = "RESET";
+        lastProcessedResult = null;
+        lastFrameTimestamp = Double.NaN;
         lastTxDeg = 0.0;
         lastTyDeg = 0.0;
         rawDistanceMeters = Double.NaN;
+        emaDistanceMeters = Double.NaN;
         filteredDistanceMeters = Double.NaN;
         lastValidDistanceMeters = Double.NaN;
         targetRpm = applyRpmLimits(DEFAULT_RPM);
@@ -178,9 +223,23 @@ public class Limelight implements Mechanism {
         }
 
         if (result == null) {
+            lastProcessedResult = null;
             diagnosticStatus = "RESULT_NULL";
             handleLostTarget();
             return;
+        }
+
+        double frameTimestamp = result.getTimestamp();
+        boolean hasValidTimestamp = Double.isFinite(frameTimestamp) && frameTimestamp > 0.0;
+        boolean sameResultObject = (result == lastProcessedResult);
+        boolean sameTimestamp = hasValidTimestamp
+                && !Double.isNaN(lastFrameTimestamp)
+                && Double.compare(frameTimestamp, lastFrameTimestamp) == 0;
+        boolean isNewFrame = !sameResultObject && !sameTimestamp;
+
+        lastProcessedResult = result;
+        if (hasValidTimestamp) {
+            lastFrameTimestamp = frameTimestamp;
         }
 
         lastPipelineIndex = result.getPipelineIndex();
@@ -211,11 +270,6 @@ public class Limelight implements Mechanism {
             return;
         }
 
-        lastTagId = target.tagId;
-        lastActiveGroup = target.group;
-        lastTxDeg = target.txDeg;
-        lastTyDeg = target.tyDeg;
-
         double computedDistance = calculateDistanceMeters(target.tyDeg, target.txDeg);
         if (Double.isNaN(computedDistance)) {
             diagnosticStatus = "ANGULO_FORA_FAIXA";
@@ -223,15 +277,42 @@ public class Limelight implements Mechanism {
             return;
         }
 
-        if (!hasLiveTarget) {
-            distanceFilter.reset();
+        syncFilterConfigIfChanged();
+        boolean targetChanged = !hasLiveTarget
+                || target.group != lastActiveGroup
+                || target.tagId != lastTagId;
+        if (targetChanged) {
+            resetDistanceFilterState();
         }
+
+        lastTagId = target.tagId;
+        lastActiveGroup = target.group;
+        lastTxDeg = target.txDeg;
+        lastTyDeg = target.tyDeg;
 
         hasLiveTarget = true;
         usingMemoryFallback = false;
         diagnosticStatus = "OK";
         rawDistanceMeters = computedDistance;
-        filteredDistanceMeters = distanceFilter.calculate(computedDistance);
+
+        if (targetChanged || isNewFrame) {
+            awaitingFreshFrame = false;
+        }
+
+        if (!awaitingFreshFrame && (targetChanged || isNewFrame || Double.isNaN(filteredDistanceMeters))) {
+            double medianDistance = distanceFilter.calculate(computedDistance);
+            double alpha = Math.max(0.05, Math.min(1.0, DISTANCE_EMA_ALPHA));
+            if (Double.isNaN(emaDistanceMeters)) {
+                emaDistanceMeters = medianDistance;
+            } else {
+                emaDistanceMeters = alpha * medianDistance + (1.0 - alpha) * emaDistanceMeters;
+            }
+            filteredDistanceMeters = emaDistanceMeters;
+            if (isNewFrame || liveFramesCount == 0) {
+                liveFramesCount++;
+            }
+        }
+
         lastValidDistanceMeters = filteredDistanceMeters;
         lastSeenTimeMs = System.currentTimeMillis();
         targetRpm = interpolateRpm(filteredDistanceMeters);
@@ -239,6 +320,8 @@ public class Limelight implements Mechanism {
 
     private void handleLostTarget() {
         hasLiveTarget = false;
+        liveFramesCount = 0;
+        awaitingFreshFrame = false;
         lastActiveGroup = 0;
         rawDistanceMeters = Double.NaN;
         filteredDistanceMeters = Double.NaN;
@@ -296,6 +379,7 @@ public class Limelight implements Mechanism {
     private TargetAngles extractTargetAngles(LLResult result) {
         syncAllGroupsIfChanged();
         boolean noGroupFilter = group1TagIds.isEmpty() && group2TagIds.isEmpty();
+        int preferredTagId = (hasLiveTarget || usingMemoryFallback) ? lastTagId : -1;
 
         List<LLResultTypes.FiducialResult> fiducials = result.getFiducialResults();
         if (fiducials != null && !fiducials.isEmpty()) {
@@ -307,42 +391,49 @@ public class Limelight implements Mechanism {
                 int id = fiducial.getFiducialId();
                 double effectiveTy = getEffectiveTy(fiducial.getTargetYDegrees());
                 if (noGroupFilter) {
-                    unfiltered.consider(fiducial, effectiveTy);
+                    unfiltered.consider(fiducial, effectiveTy, preferredTagId);
                 } else if (group1TagIds.contains(id)) {
-                    group1.consider(fiducial, effectiveTy);
+                    group1.consider(fiducial, effectiveTy, preferredTagId);
                 } else if (group2TagIds.contains(id)) {
-                    group2.consider(fiducial, effectiveTy);
+                    group2.consider(fiducial, effectiveTy, preferredTagId);
                 }
             }
 
             if (noGroupFilter) {
-                if (unfiltered.bestByArea == null) {
+                LLResultTypes.FiducialResult chosen = unfiltered.selectTarget();
+                if (chosen == null) {
                     return null;
                 }
                 return new TargetAngles(
                         0,
-                        unfiltered.bestByArea.getFiducialId(),
-                        unfiltered.bestByArea.getTargetXDegrees(),
-                        unfiltered.bestByArea.getTargetYDegrees()
+                        chosen.getFiducialId(),
+                        chosen.getTargetXDegrees(),
+                        chosen.getTargetYDegrees()
                 );
             }
 
             int chosenGroup = chooseActiveGroup(group1, group2);
-            if (chosenGroup == 1 && group1.bestByArea != null) {
-                return new TargetAngles(
-                        1,
-                        group1.bestByArea.getFiducialId(),
-                        group1.bestByArea.getTargetXDegrees(),
-                        group1.bestByArea.getTargetYDegrees()
-                );
+            if (chosenGroup == 1) {
+                LLResultTypes.FiducialResult chosen = group1.selectTarget();
+                if (chosen != null) {
+                    return new TargetAngles(
+                            1,
+                            chosen.getFiducialId(),
+                            chosen.getTargetXDegrees(),
+                            chosen.getTargetYDegrees()
+                    );
+                }
             }
-            if (chosenGroup == 2 && group2.bestByArea != null) {
-                return new TargetAngles(
-                        2,
-                        group2.bestByArea.getFiducialId(),
-                        group2.bestByArea.getTargetXDegrees(),
-                        group2.bestByArea.getTargetYDegrees()
-                );
+            if (chosenGroup == 2) {
+                LLResultTypes.FiducialResult chosen = group2.selectTarget();
+                if (chosen != null) {
+                    return new TargetAngles(
+                            2,
+                            chosen.getFiducialId(),
+                            chosen.getTargetXDegrees(),
+                            chosen.getTargetYDegrees()
+                    );
+                }
             }
             return null;
         }
@@ -364,6 +455,12 @@ public class Limelight implements Mechanism {
             return has2 ? 2 : 0;
         }
         if (has1 && has2) {
+            if (lastActiveGroup == 1 && group2.maxEffectiveTy <= group1.maxEffectiveTy + GROUP_SWITCH_HYSTERESIS_DEG) {
+                return 1;
+            }
+            if (lastActiveGroup == 2 && group1.maxEffectiveTy <= group2.maxEffectiveTy + GROUP_SWITCH_HYSTERESIS_DEG) {
+                return 2;
+            }
             return group1.maxEffectiveTy >= group2.maxEffectiveTy ? 1 : 2;
         }
         if (has1) {
@@ -427,6 +524,14 @@ public class Limelight implements Mechanism {
         return hasLiveTarget;
     }
 
+    public boolean hasFreshTargetFrames(int minFrames) {
+        return hasLiveTarget && liveFramesCount >= minFrames;
+    }
+
+    public int getLiveFramesCount() {
+        return liveFramesCount;
+    }
+
     public boolean isUsingMemoryFallback() {
         return usingMemoryFallback;
     }
@@ -483,15 +588,30 @@ public class Limelight implements Mechanism {
 
     private static final class GroupSelection {
         LLResultTypes.FiducialResult bestByArea = null;
+        LLResultTypes.FiducialResult preferredCandidate = null;
         double maxEffectiveTy = Double.NEGATIVE_INFINITY;
 
-        void consider(LLResultTypes.FiducialResult fiducial, double effectiveTy) {
+        void consider(LLResultTypes.FiducialResult fiducial, double effectiveTy, int preferredTagId) {
             if (effectiveTy > maxEffectiveTy) {
                 maxEffectiveTy = effectiveTy;
+            }
+            if (fiducial.getFiducialId() == preferredTagId
+                    && (preferredCandidate == null || fiducial.getTargetArea() > preferredCandidate.getTargetArea())) {
+                preferredCandidate = fiducial;
             }
             if (bestByArea == null || fiducial.getTargetArea() > bestByArea.getTargetArea()) {
                 bestByArea = fiducial;
             }
+        }
+
+        LLResultTypes.FiducialResult selectTarget() {
+            if (preferredCandidate != null && bestByArea != null) {
+                double switchThreshold = preferredCandidate.getTargetArea() * Math.max(1.0, TAG_SWITCH_AREA_RATIO);
+                if (bestByArea.getTargetArea() <= switchThreshold) {
+                    return preferredCandidate;
+                }
+            }
+            return bestByArea;
         }
     }
 

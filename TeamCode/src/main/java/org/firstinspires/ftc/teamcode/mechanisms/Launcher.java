@@ -24,14 +24,14 @@ public class Launcher implements Mechanism {
 
     // Ajustáveis ao vivo no FTC Dashboard (ganhos já na escala de RPM)
     public static boolean USE_BANG_BANG = true;
-    public static double BANG_BANG_THRESHOLD_RPM = 200;
-    public static double COAST_THRESHOLD_RPM = 200;
-    //força inicial do motor para vencer o atrito
-    public static double KS = 0.01;
-    //tensão que mantem ele estável
-    public static double KV = 0.0011;
-    //correção proporcional do motor
-    public static double KP = 0.001;
+    public static double BANG_BANG_THRESHOLD_RPM = 100.0;
+    public static double COAST_THRESHOLD_RPM = 20.0;
+    //força inicial do motor para vencer o atrito 0.02
+    public static double KS = 0.02;
+    //tensão que mantem ele estável 0.00019
+    public static double KV = 0.00019;
+    //correção proporcional do motor 0.00015
+    public static double KP = 0.002;
 
     public final NextMotor rightLauncher = new NextMotor("rightLauncher", Rotations.of(1.0 / TICKS_PER_REV));
     public final NextMotor leftLauncher = new NextMotor("leftLauncher", Rotations.of(1.0 / TICKS_PER_REV));
@@ -42,6 +42,7 @@ public class Launcher implements Mechanism {
     private double currentRPM = 0.0;
     private boolean idle = false;
     private boolean inBangBang = false;
+    private boolean inCoast = false;
 
     private double lastKs = Double.NaN;
     private double lastKv = Double.NaN;
@@ -70,6 +71,7 @@ public class Launcher implements Mechanism {
     public void setIdle() {
         idle = true;
         inBangBang = false;
+        inCoast = false;
         targetRPM = IDLE_RPM;
         syncVelocityConstantsIfChanged();
         rightLauncher.getVelocityPID().reset();
@@ -79,6 +81,7 @@ public class Launcher implements Mechanism {
     public void stop() {
         idle = false;
         inBangBang = false;
+        inCoast = false;
         targetRPM = 0.0;
         rightLauncher.getVelocityPID().reset();
         rightLauncher.setThrottle(0.0);
@@ -127,9 +130,10 @@ public class Launcher implements Mechanism {
 
     private void applyControl() {
         if (!USE_BANG_BANG) {
-            if (inBangBang) {
+            if (inBangBang || inCoast) {
                 rightLauncher.getVelocityPID().reset();
                 inBangBang = false;
+                inCoast = false;
             }
             rightLauncher.setVelocitySetpoint(RotationsPerMinute.of(targetRPM));
             return;
@@ -138,12 +142,15 @@ public class Launcher implements Mechanism {
         double errorRPM = targetRPM - currentRPM;
         if (errorRPM > BANG_BANG_THRESHOLD_RPM) {
             inBangBang = true;
-            rightLauncher.setThrottle(1.0);
-        } else if (errorRPM < -COAST_THRESHOLD_RPM) {
-            // Solta por inércia para evitar tranco reverso na caixa de 90°
+            inCoast = false;
+            rightLauncher.setThrottle(1);
+        } else if (errorRPM < -COAST_THRESHOLD_RPM || (inCoast && errorRPM < 0.0)) {
+            // Solta por inércia logo acima do alvo e só religa ao voltar <= targetRPM, evitando embalar e reduzindo trancos na caixa de 90°
             inBangBang = true;
+            inCoast = true;
             rightLauncher.setThrottle(0.0);
         } else {
+            inCoast = false;
             if (inBangBang) {
                 rightLauncher.getVelocityPID().reset();
                 inBangBang = false;

@@ -5,7 +5,9 @@ import static com.pedropathing.ivy.commands.Commands.instant;
 import static com.pedropathing.ivy.commands.Commands.lazy;
 import static com.pedropathing.ivy.commands.Commands.match;
 import static com.pedropathing.ivy.commands.Commands.waitMs;
+import static com.pedropathing.ivy.commands.Commands.waitUntil;
 import static com.pedropathing.ivy.groups.Groups.deadline;
+import static com.pedropathing.ivy.groups.Groups.parallel;
 import static com.pedropathing.ivy.groups.Groups.race;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 
@@ -26,8 +28,10 @@ import java.util.EnumMap;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 
+import dev.nextftc.hardware.actuators.NextMotor;
 import dev.nextftc.robot.Mechanism;
 import dev.nextftc.robot.NextRobot;
+import dev.nextftc.util.EventLoop;
 
 public class Robot implements NextRobot {
 
@@ -120,5 +124,99 @@ public class Robot implements NextRobot {
                 collector.stopCollector(),                  // Desliga o coletor
                 instant(() -> currentState = RobotState.COLLECT) // Volta pro início
         );
+    }
+    private static final double AUTO_VISION_TIMEOUT_MS = 450.0;
+    private static final int AUTO_VISION_MIN_FRAMES = 3;
+    private static final double AUTO_SPINUP_TIMEOUT_MS = 4000.0;
+    private static final double AUTO_SERVO_OPEN_MS = 200.0;
+    private static final double AUTO_FEED_MS = 1200.0;
+
+    /**
+     * Disparo automático exclusivo do Autônomo: descarta leituras feitas em movimento,
+     * aguarda 3 frames inéditos da Limelight (com teto rápido de segurança) para travar
+     * a distância real, espera launcher.isReady() no RPM final, abre o servo, alimenta e para.
+     */
+    public Command shootAuto() {
+        return sequential(
+                deadline(
+                        sequential(
+                                launcherServo.closeShooter(),
+                                instant(limelight::resetForFreshReading),
+                                race(
+                                        waitUntil(() -> limelight.hasFreshTargetFrames(AUTO_VISION_MIN_FRAMES)),
+                                        waitMs(AUTO_VISION_TIMEOUT_MS)
+                                ),
+                                instant(() -> launcher.setGoalRPM(limelight.getTargetRpm())),
+                                race(
+                                        waitUntil(launcher::isReady),
+                                        waitMs(AUTO_SPINUP_TIMEOUT_MS)
+                                ),
+                                launcherServo.openShooter(),
+                                waitMs(AUTO_SERVO_OPEN_MS),
+                                race(
+                                        waitMs(AUTO_FEED_MS),
+                                        collector.feedShooter()
+                                ),
+                                launcherServo.closeShooter(),
+                                collector.stopCollector()
+                        ),
+                        launcher.followRpmCommand(limelight::getTargetRpm)
+                ),
+                launcher.stopCommand()
+        );
+    }
+    public Command collectAuto() {
+        return parallel(
+                launcherServo.closeShooter(),
+                launcher.idleCommand(),
+                collector.smartCollect(1.0, 0.7)
+
+        );
+    }
+
+    public Command lowCollectAuto() {
+        return parallel(
+                launcherServo.closeShooter(),
+                collector.expellCollect(0.3, 0.0)
+                        .setEnd(interrupted -> collector.stopMotorsNow())
+        );
+    }
+
+    /**
+     * No Autônomo usando Pedro Pathing Follower, evita que os NextMotors do Drivetrain
+     * sobrescrevam os motores do chassi durante o loop do NextFTC.
+     */
+    public void bindMechanismMotorsOnly() {
+        bindMotors(
+                collector.collectMotor1,
+                collector.collectMotor2,
+                launcher.rightLauncher,
+                launcher.leftLauncher
+        );
+    }
+
+    /**
+     * Restaura todos os NextMotors do robô no loop (para TeleOp após Auto ou testes).
+     */
+    public void restoreAllMotors() {
+        bindMotors(
+                drivetrain.leftFront,
+                drivetrain.rightFront,
+                drivetrain.leftBack,
+                drivetrain.rightBack,
+                collector.collectMotor1,
+                collector.collectMotor2,
+                launcher.rightLauncher,
+                launcher.leftLauncher
+        );
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void bindMotors(NextMotor... motors) {
+        EventLoop loop = NextMotor.Companion.getMotorEventLoop();
+        loop.clear();
+        for (NextMotor motor : motors) {
+            loop.bind(motor::update);
+        }
     }
 }
