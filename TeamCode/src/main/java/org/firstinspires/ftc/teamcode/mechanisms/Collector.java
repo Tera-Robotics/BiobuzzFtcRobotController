@@ -113,7 +113,7 @@ public class Collector implements Mechanism {
     }
 
     public Command feedShooter() {
-        return expellCollect(0.8, 0.8);
+        return expellCollect(1, 1);
     }
 
     public Command stopCollector() {

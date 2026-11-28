@@ -57,7 +57,7 @@ public class Limelight implements Mechanism {
     // Teto máximo base da tabela antes do ajuste fino
     public static double MAX_RPM = 2500;
     // Ajuste fino global extra aplicado sobre a tabela (0.0 = usa exatamente os pontos abaixo)
-    public static double RPM_OFFSET = 10.0;
+    public static double RPM_OFFSET = 0.0;
     // Tempo máximo (ms) mantendo a última distância válida caso a tag suma momentaneamente (<= 0 mantém indefinidamente)
     public static long TARGET_MEMORY_TIMEOUT_MS = 2500L;
 
@@ -70,8 +70,8 @@ public class Limelight implements Mechanism {
     static {
         RPM_TABLE.put(1.00, 2075.0);
         RPM_TABLE.put(1.25, 2075.0);
-        RPM_TABLE.put(1.40, 2125.0);
-        RPM_TABLE.put(1.60, 2175.0);
+        RPM_TABLE.put(1.40, 2150.0);
+        RPM_TABLE.put(1.60, 2150.0);
         RPM_TABLE.put(1.83, 2250.0);
         RPM_TABLE.put(2.00, 2325.0);
     }
@@ -80,6 +80,8 @@ public class Limelight implements Mechanism {
     private MedianFilter distanceFilter = new MedianFilter(activeMedianWindow);
     private final Set<Integer> group1TagIds = new HashSet<>();
     private final Set<Integer> group2TagIds = new HashSet<>();
+    private final Set<Integer> liveVisibleTagIds = new HashSet<>();
+    private final Set<Integer> seenTagIdsSinceReset = new HashSet<>();
     private String lastGroup1Spec = null;
     private String lastGroup2Spec = null;
     private NextLimelight nextLimelight;
@@ -162,9 +164,10 @@ public class Limelight implements Mechanism {
      * Descarta leituras antigas feitas em movimento para exigir frames inéditos com o robô parado.
      */
     public void resetForFreshReading() {
-        boolean hadLiveTarget = hasLiveTarget;
         resetDistanceFilterState();
-        awaitingFreshFrame = hadLiveTarget;
+        liveVisibleTagIds.clear();
+        seenTagIdsSinceReset.clear();
+        awaitingFreshFrame = (lastProcessedResult != null);
     }
 
     private void syncFilterConfigIfChanged() {
@@ -178,6 +181,8 @@ public class Limelight implements Mechanism {
 
     public void resetMeasurementState() {
         resetDistanceFilterState();
+        liveVisibleTagIds.clear();
+        seenTagIdsSinceReset.clear();
         awaitingFreshFrame = false;
         hasLiveTarget = false;
         usingMemoryFallback = false;
@@ -242,6 +247,10 @@ public class Limelight implements Mechanism {
             lastFrameTimestamp = frameTimestamp;
         }
 
+        if (isNewFrame) {
+            awaitingFreshFrame = false;
+        }
+
         lastPipelineIndex = result.getPipelineIndex();
         lastPipelineType = result.getPipelineType() != null ? result.getPipelineType() : "";
         lastRawValid = result.isValid();
@@ -261,6 +270,10 @@ public class Limelight implements Mechanism {
             diagnosticStatus = "SEM_ALVO_V0";
             handleLostTarget();
             return;
+        }
+
+        if (!awaitingFreshFrame && isNewFrame) {
+            updateVisibleTagHistory(result);
         }
 
         TargetAngles target = extractTargetAngles(result);
@@ -318,10 +331,22 @@ public class Limelight implements Mechanism {
         targetRpm = interpolateRpm(filteredDistanceMeters);
     }
 
+    private void updateVisibleTagHistory(LLResult result) {
+        liveVisibleTagIds.clear();
+        List<LLResultTypes.FiducialResult> fiducials = result.getFiducialResults();
+        if (fiducials != null) {
+            for (LLResultTypes.FiducialResult fiducial : fiducials) {
+                liveVisibleTagIds.add(fiducial.getFiducialId());
+            }
+        }
+        seenTagIdsSinceReset.addAll(liveVisibleTagIds);
+    }
+
     private void handleLostTarget() {
         hasLiveTarget = false;
         liveFramesCount = 0;
         awaitingFreshFrame = false;
+        liveVisibleTagIds.clear();
         lastActiveGroup = 0;
         rawDistanceMeters = Double.NaN;
         filteredDistanceMeters = Double.NaN;
@@ -526,6 +551,26 @@ public class Limelight implements Mechanism {
 
     public boolean hasFreshTargetFrames(int minFrames) {
         return hasLiveTarget && liveFramesCount >= minFrames;
+    }
+
+    public boolean hasSeenAnyTagSinceReset(int... tagIds) {
+        return containsAnyTag(seenTagIdsSinceReset, tagIds);
+    }
+
+    public boolean isCurrentlySeeingAnyTag(int... tagIds) {
+        if (!hasLiveTarget || awaitingFreshFrame) {
+            return false;
+        }
+        return containsAnyTag(liveVisibleTagIds, tagIds);
+    }
+
+    private static boolean containsAnyTag(Set<Integer> tagSet, int... tagIds) {
+        for (int tagId : tagIds) {
+            if (tagSet.contains(tagId)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public int getLiveFramesCount() {

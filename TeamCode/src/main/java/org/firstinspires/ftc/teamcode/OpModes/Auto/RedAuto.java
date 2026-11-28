@@ -1,9 +1,11 @@
 
 package org.firstinspires.ftc.teamcode.OpModes.Auto;
 
+import static com.pedropathing.ivy.commands.Commands.conditional;
+import static com.pedropathing.ivy.commands.Commands.instant;
 import static com.pedropathing.ivy.commands.Commands.waitMs;
 import static com.pedropathing.ivy.groups.Groups.deadline;
-import static com.pedropathing.ivy.groups.Groups.parallel;
+import static com.pedropathing.ivy.groups.Groups.race;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
 import static com.pedropathing.ivy.pedro.PedroCommands.hold;
@@ -27,16 +29,20 @@ import dev.nextftc.telemetry.Telemetry;
 @NextAutonomous(name = "Red Auto", group = "Auto", preselectTeleop = "TeleOp Principal")
 public class RedAuto extends NextOpMode {
     private static final double GARDEN_COLLECT_WAIT_MS = 1500.0;
+    private static final int[] HIVE2_TIP_CHECK_TAG_IDS = {30, 33};
 
     private final Robot robot;
     private final Follower follower;
     private final PoseFactory poseFactory = PoseFactory.degrees();
+    private boolean tipFallbackTriggered = false;
 
     private final Pose start = poseFactory.of(56, 8, 270);
     private final Pose shootPositionLeftHive = poseFactory.of(56, 14, 270);
     private final Pose leftGarden = poseFactory.of(22.745, 5.56, 180);
     private final Pose collectGardenPollens = poseFactory.of(12.5, 5.56, 180);
     private final Pose shootPositionLeftHive2 = poseFactory.of(38.5, 119.65,121);
+    private final Pose hive2ToHive1Control1 = poseFactory.of(28.51, 81.51, 0);
+    private final Pose tipShootPosition = poseFactory.of(30.63, 21.85, -137);
     private final Pose leftPark = poseFactory.of(8.5, 90, 0);
 
     public RedAuto(Robot robot) {
@@ -91,8 +97,18 @@ public class RedAuto extends NextOpMode {
     public Path hiveToPark() {
         return linearPath(shootPositionLeftHive2, leftPark);
     }
+
+    public Path hive2ToHive1() {
+        return Paths.curve(shootPositionLeftHive2, hive2ToHive1Control1, tipShootPosition)
+                .linear(shootPositionLeftHive2, tipShootPosition);
+    }
+
+    public Path hive1ToPark() {
+        return linearPath(tipShootPosition, leftPark);
+    }
     @Override
     public void start() {
+        tipFallbackTriggered = false;
         sequential(
                 robot.launcherServo.closeShooter(),
                 deadline(
@@ -115,19 +131,45 @@ public class RedAuto extends NextOpMode {
                         ),
                         robot.collectAuto()
                 ),
-                robot.collector.stopCollector(),
 
                 deadline(
                         follow(follower, gardenToHive2()),
-                        robot.lowCollectAuto(),
                         robot.launcher.followRpmCommand(robot.limelight::getTargetRpm)
                 ),
                 hold(follower, shootPositionLeftHive2),
                 robot.collector.stopCollector(),
-                waitMs(200),
-                robot.shootAuto(),
-
-                follow(follower, hiveToPark())
+                deadline(
+                        race(
+                                waitMs(100),
+                                robot.collector.expellCollect(0.0, -0.7)
+                                        .setEnd(interrupted -> robot.collector.stopMotorsNow())
+                        ),
+                        robot.launcher.followRpmCommand(robot.limelight::getTargetRpm)
+                ),
+                robot.collector.stopCollector(),
+                deadline(
+                        robot.waitForFreshVisionCommand(),
+                        robot.launcher.followRpmCommand(robot.limelight::getTargetRpm)
+                ),
+                conditional(
+                        () -> robot.limelight.hasSeenAnyTagSinceReset(HIVE2_TIP_CHECK_TAG_IDS),
+                        sequential(
+                                robot.shootAfterVisionAuto(),
+                                follow(follower, hiveToPark())
+                        ),
+                        sequential(
+                                instant(() -> tipFallbackTriggered = true),
+                                deadline(
+                                        follow(follower, hive2ToHive1()),
+                                        robot.launcher.followRpmCommand(robot.limelight::getTargetRpm)
+                                ),
+                                hold(follower, tipShootPosition),
+                                robot.collector.stopCollector(),
+                                waitMs(200),
+                                robot.shootAuto(),
+                                follow(follower, hive1ToPark())
+                        )
+                )
 
         ).schedule();
     }
@@ -140,6 +182,7 @@ public class RedAuto extends NextOpMode {
         Telemetry.log("/Auto/PoseX", pose.x());
         Telemetry.log("/Auto/PoseY", pose.y());
         Telemetry.log("/Auto/HeadingDeg", Math.toDegrees(pose.heading()));
+        Telemetry.log("/Auto/TipFallback", tipFallbackTriggered);
         Telemetry.log("/Launcher/State", robot.launcher.getState().name());
         Telemetry.log("/Launcher/TargetRPM", robot.launcher.getTargetRPM());
         Telemetry.log("/Launcher/CurrentRPM", robot.launcher.getCurrentRPM());

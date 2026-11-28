@@ -132,20 +132,40 @@ public class Robot implements NextRobot {
     private static final double AUTO_FEED_MS = 1200.0;
 
     /**
-     * Disparo automático exclusivo do Autônomo: descarta leituras feitas em movimento,
-     * aguarda 3 frames inéditos da Limelight (com teto rápido de segurança) para travar
-     * a distância real, espera launcher.isReady() no RPM final, abre o servo, alimenta e para.
+     * Descarta leituras em movimento e aguarda 3 frames inéditos da Limelight
+     * (com teto rápido de segurança) antes de checar tags ou liberar o disparo.
+     */
+    public Command waitForFreshVisionCommand() {
+        return sequential(
+                instant(limelight::resetForFreshReading),
+                race(
+                        waitUntil(() -> limelight.hasFreshTargetFrames(AUTO_VISION_MIN_FRAMES)),
+                        waitMs(AUTO_VISION_TIMEOUT_MS)
+                )
+        );
+    }
+
+    /**
+     * Disparo automático completo: estabiliza a Limelight, aguarda launcher.isReady(),
+     * abre o servo, alimenta o set e desliga ao final.
      */
     public Command shootAuto() {
+        return createShootAutoCommand(true);
+    }
+
+    /**
+     * Disparo automático após a visão já ter sido estabilizada previamente.
+     */
+    public Command shootAfterVisionAuto() {
+        return createShootAutoCommand(false);
+    }
+
+    private Command createShootAutoCommand(boolean waitForVision) {
         return sequential(
                 deadline(
                         sequential(
                                 launcherServo.closeShooter(),
-                                instant(limelight::resetForFreshReading),
-                                race(
-                                        waitUntil(() -> limelight.hasFreshTargetFrames(AUTO_VISION_MIN_FRAMES)),
-                                        waitMs(AUTO_VISION_TIMEOUT_MS)
-                                ),
+                                waitForVision ? waitForFreshVisionCommand() : instant(() -> {}),
                                 instant(() -> launcher.setGoalRPM(limelight.getTargetRpm())),
                                 race(
                                         waitUntil(launcher::isReady),

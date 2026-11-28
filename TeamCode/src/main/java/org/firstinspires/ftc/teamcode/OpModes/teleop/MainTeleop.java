@@ -3,19 +3,28 @@ package org.firstinspires.ftc.teamcode.OpModes.teleop;
 import static dev.nextftc.units.Units.Amperes;
 
 import com.pedropathing.ivy.commands.Commands;
+import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
 
 import org.firstinspires.ftc.teamcode.Robot;
 
+import dev.nextftc.control.filters.Debouncer;
 import dev.nextftc.robot.drive.DriveCommands;
 import dev.nextftc.robot.opmode.BulkReadHook;
 import dev.nextftc.robot.opmode.NextOpMode;
 import dev.nextftc.robot.opmode.NextTeleop;
 import dev.nextftc.robot.triggers.CommandGamepad;
+import dev.nextftc.robot.triggers.Trigger;
 import dev.nextftc.telemetry.Telemetry;
 
 @NextTeleop(name = "TeleOp Principal", group = "TeleOp")
 public class MainTeleop extends NextOpMode {
+
+    private static final Gamepad.RumbleEffect READY_RUMBLE_EFFECT = new Gamepad.RumbleEffect.Builder()
+            .addStep(1.0, 1.0, 160)
+            .addStep(0.0, 0.0, 70)
+            .addStep(1.0, 1.0, 160)
+            .build();
 
     private final Robot robot;
     private final CommandGamepad driver;
@@ -57,7 +66,13 @@ public class MainTeleop extends NextOpMode {
                 () -> gamepad1.dpad_down
         ).schedule();
 
-        // 4. Botão Back opcional para zerar a frente do Field-Centric em quadra
+        // 4. Aviso tátil no PS5 (dois pulsos curtos) assim que atingir o RPM alvo em PREPARE
+        new Trigger(() -> robot.getCurrentState() == RobotState.PREPARE && robot.launcher.isReady())
+                .debounce(0.06, Debouncer.DebounceType.BOTH)
+                .onTrue(Commands.instant(() -> gamepad1.runRumbleEffect(READY_RUMBLE_EFFECT)))
+                .onFalse(Commands.instant(gamepad1::stopRumble));
+
+        // 5. Botão Back opcional para zerar a frente do Field-Centric em quadra
         //driver.back().onTrue(Commands.instant(robot.drivetrain.pinpoint::resetPosAndIMU));
     }
 
@@ -101,6 +116,7 @@ public class MainTeleop extends NextOpMode {
 
     @Override
     public void end() {
+        gamepad1.stopRumble();
         robot.collector.stopMotorsNow();
         robot.launcher.stop();
         robot.currentState = RobotState.COLLECT;
