@@ -1,4 +1,3 @@
-
 package org.firstinspires.ftc.teamcode.OpModes.Auto;
 
 import static com.pedropathing.ivy.commands.Commands.conditional;
@@ -16,44 +15,50 @@ import com.pedropathing.api.PoseFactory;
 import com.pedropathing.follower.Follower;
 import com.pedropathing.math.Pose;
 import com.pedropathing.paths.Path;
+import com.pedropathing.paths.interpolator.Interpolator;
 
+import org.firstinspires.ftc.teamcode.OpModes.teleop.MainTeleop;
 import org.firstinspires.ftc.teamcode.Robot;
 import org.firstinspires.ftc.teamcode.mechanisms.LauncherServo;
+import org.firstinspires.ftc.teamcode.mechanisms.Limelight;
 import org.firstinspires.ftc.teamcode.pedro.Constants;
 
 import dev.nextftc.robot.opmode.BulkReadHook;
 import dev.nextftc.robot.opmode.NextAutonomous;
 import dev.nextftc.robot.opmode.NextOpMode;
 import dev.nextftc.robot.opmode.OpModeHook;
-import dev.nextftc.telemetry.Telemetry;
-@NextAutonomous(name = "Red Auto Slave", group = "Auto", preselectTeleop = "TeleOp Principal")
+
+@NextAutonomous(name = "Red Auto Slave", group = "Auto")
 public class RedAutoSlave extends NextOpMode {
-    private static final double WAIT_FOR_TAG_TIMEOUT_MS = 15000.0;
+    private static final double WAIT_FOR_TAG_TIMEOUT_MS = 12000.0;
     private static final int HIVE1_MIN_FRESH_FRAMES = 3;
     private static final int[] HIVE1_REQUIRED_TAG_IDS = {30, 33};
+    private static final double HIVE2_HOLD_90_UNTIL_COMPLETION = 0.8;
+    private static final double HIVE2_MID_TURN_RADIANS = Math.toRadians(180.0);
+
+    private static final PoseFactory poseFactory = PoseFactory.degrees();
+
+    private static final Pose start = poseFactory.of(60.1645, 131.8007, 90);
+    private final Pose leftHive1 = poseFactory.of(60.3538, 113.0441, 90);
+    private final Pose cpLeftHive2 = poseFactory.of(58.9981, 50.6189, 0);
+    private final Pose leftHive2 = poseFactory.of(58.635, 22.4791, -90);
+    private final Pose cpPark = poseFactory.of(8.9457, 51.4338, 0);
+    private final Pose parkPosition = poseFactory.of(34.5468, 115.8975, 0);
+    private final Pose parking = poseFactory.of(11.0266, 116.56, 0);
 
     private final Robot robot;
     private final Follower follower;
-    private final PoseFactory poseFactory = PoseFactory.degrees();
     private boolean hive1TagDetected = false;
-    private boolean hive2FallbackTriggered = false;
-
-    private final Pose start = poseFactory.of(58, 133.1, 90);
-
-    private final Pose leftHive1 = poseFactory.of(58, 116, 90);
-
-    private final Pose cpLeftHive2 = poseFactory.of(69.21, 97.55, -90);
-
-    private final Pose leftHive2 = poseFactory.of(58, 14, -90);
-
-    private final Pose cpPark = poseFactory.of(95.11, 124.16, 0);
-
-    private final Pose park = poseFactory.of(9.14, 122, 0);
 
     public RedAutoSlave(Robot robot) {
         super(robot, BulkReadHook.INSTANCE, createCleanupHook(robot));
         this.robot = robot;
 
+        MainTeleop.LAB_TAG_GROUP = MainTeleop.LabTagGroup.AUTO_FROM_LAST_OPMODE;
+        Limelight.USE_BLUE_TAGS = false;
+        Limelight.RED_PIPELINE_APRILTAG = 0;
+        Limelight.RED_GROUP_1_TAG_IDS = "30,33";
+        Limelight.RED_GROUP_2_TAG_IDS = "34,37";
         robot.launcherServo.shootServo.setPosition(LauncherServo.CLOSE_POSITION);
         robot.limelight.initVision(hardwareMap);
 
@@ -82,34 +87,47 @@ public class RedAutoSlave extends NextOpMode {
         return Paths.line(from, to).linear(from, to);
     }
 
-    public Path startToHive1() {
+    // Sai da posição inicial em linha reta até a posição de leitura/tiro da Hive 1 (90°)
+    public Path driveStraightFromStartToHive1() {
         return linearPath(start, leftHive1);
     }
 
-    public Path hive1ToPark() {
-        return linearPath(leftHive1, park);
+    // Vai direto da Hive 1 até a vaga final de estacionamento (quando detecta a tag na Hive 1)
+    public Path parkDirectlyFromHive1() {
+        return linearPath(leftHive1, parking);
     }
 
-    public Path hive1ToHive2() {
+    // Faz a curva da Hive 1 até a Hive 2 mantendo 90° em 75% do trajeto e girando para -90° só no final
+    public Path curveHive1ToHive2Hold90ThenTurnToMinus90() {
+        double endHeadingRad = leftHive2.heading();
         return Paths.curve(leftHive1, cpLeftHive2, leftHive2)
-                .linear(leftHive1, leftHive2);
+                .heading(Interpolator.piecewise()
+                        .until(HIVE2_HOLD_90_UNTIL_COMPLETION, Interpolator.constant(leftHive1))
+                        .until((1.0 + HIVE2_HOLD_90_UNTIL_COMPLETION) / 2.0,
+                                Interpolator.linear(leftHive1.heading(), HIVE2_MID_TURN_RADIANS))
+                        .until(1.0, Interpolator.linear(HIVE2_MID_TURN_RADIANS, endHeadingRad)));
     }
 
-    public Path hive2ToPark() {
-        return Paths.curve(leftHive2, cpPark, park)
-                .linear(leftHive2, park);
+    // Contorna pela curva até ficar alinhado em frente à vaga de estacionamento (parkPosition)
+    public Path curveFromHive2ToParkAlignment() {
+        return Paths.curve(leftHive2, cpPark, parkPosition)
+                .linear(leftHive2, parkPosition);
+    }
+
+    // Entra em linha reta do ponto de alinhamento até parar dentro do estacionamento (parking)
+    public Path driveStraightIntoParking() {
+        return linearPath(parkPosition, parking);
     }
 
     @Override
     public void start() {
         hive1TagDetected = false;
-        hive2FallbackTriggered = false;
 
         sequential(
                 robot.launcherServo.closeShooter(),
                 robot.collector.stopCollector(),
                 robot.launcher.stopCommand(),
-                follow(follower, startToHive1()),
+                follow(follower, driveStraightFromStartToHive1()),
                 hold(follower, leftHive1),
                 waitMs(150),
                 instant(robot.limelight::resetForFreshReading),
@@ -125,18 +143,18 @@ public class RedAutoSlave extends NextOpMode {
                         () -> hive1TagDetected,
                         sequential(
                                 robot.shootAfterVisionAuto(),
-                                follow(follower, hive1ToPark())
+                                follow(follower, parkDirectlyFromHive1())
                         ),
                         sequential(
-                                instant(() -> hive2FallbackTriggered = true),
                                 deadline(
-                                        follow(follower, hive1ToHive2()),
+                                        follow(follower, curveHive1ToHive2Hold90ThenTurnToMinus90()),
                                         robot.launcher.followRpmCommand(robot.limelight::getTargetRpm)
                                 ),
                                 hold(follower, leftHive2),
                                 waitMs(200),
                                 robot.shootAuto(),
-                                follow(follower, hive2ToPark())
+                                follow(follower, curveFromHive2ToParkAlignment()),
+                                follow(follower, driveStraightIntoParking())
                         )
                 )
         ).schedule();
@@ -145,24 +163,5 @@ public class RedAutoSlave extends NextOpMode {
     @Override
     public void periodic() {
         follower.update();
-
-        Pose pose = follower.pose();
-        Telemetry.log("/Auto/PoseX", pose.x());
-        Telemetry.log("/Auto/PoseY", pose.y());
-        Telemetry.log("/Auto/HeadingDeg", Math.toDegrees(pose.heading()));
-        Telemetry.log("/Auto/Hive1TagDetected", hive1TagDetected);
-        Telemetry.log("/Auto/Hive2Fallback", hive2FallbackTriggered);
-        Telemetry.log("/Launcher/State", robot.launcher.getState().name());
-        Telemetry.log("/Launcher/TargetRPM", robot.launcher.getTargetRPM());
-        Telemetry.log("/Launcher/CurrentRPM", robot.launcher.getCurrentRPM());
-        Telemetry.log("/Launcher/Ready", robot.launcher.isReady());
-        Telemetry.log("/Vision/HasTarget", robot.limelight.hasLiveTarget());
-        Telemetry.log("/Vision/UsingMemory", robot.limelight.isUsingMemoryFallback());
-        Telemetry.log("/Vision/LiveFrames", robot.limelight.getLiveFramesCount());
-        Telemetry.log("/Vision/TagId", robot.limelight.getLastTagId());
-        double dist = robot.limelight.getDistanceMeters();
-        Telemetry.log("/Vision/DistanceM", Double.isNaN(dist) ? -1.0 : dist);
-        Telemetry.log("/Vision/TableRPM", robot.limelight.getTargetRpm());
     }
 }
-

@@ -18,8 +18,8 @@ import com.pedropathing.ivy.groups.Groups;
 
 import org.firstinspires.ftc.teamcode.OpModes.teleop.RobotState;
 import org.firstinspires.ftc.teamcode.mechanisms.Collector;
-import org.firstinspires.ftc.teamcode.mechanisms.ContinuousServo;
 import org.firstinspires.ftc.teamcode.mechanisms.Drivetrain;
+import org.firstinspires.ftc.teamcode.mechanisms.FlowerServos;
 import org.firstinspires.ftc.teamcode.mechanisms.Launcher;
 import org.firstinspires.ftc.teamcode.mechanisms.LauncherServo;
 import org.firstinspires.ftc.teamcode.mechanisms.Limelight;
@@ -40,15 +40,15 @@ public class Robot implements NextRobot {
     public final Collector collector = new Collector();
     public final LauncherServo launcherServo = new LauncherServo();
     public final Launcher launcher = new Launcher();
-    public final ContinuousServo continuousServo = new ContinuousServo();
     public final Limelight limelight = new Limelight();
+    public final FlowerServos flowerServos = new FlowerServos();
 
     public RobotState currentState = RobotState.COLLECT;
 
     @NonNull
     @Override
     public Set<Mechanism> getMechanisms() {
-        return Set.of(launcherServo, launcher, collector, drivetrain, limelight);
+        return Set.of(launcherServo, launcher, collector, drivetrain, limelight, flowerServos);
     }
 
     public Command handleState(BooleanSupplier buttonX, BooleanSupplier dpadDown) {
@@ -191,14 +191,6 @@ public class Robot implements NextRobot {
                 launcher.idleCommand(),
                 collector.smartCollect(1.0, 0.7)
 
-        );
-    }
-
-    public Command lowCollectAuto() {
-        return parallel(
-                launcherServo.closeShooter(),
-                collector.expellCollect(0.3, 0.0)
-                        .setEnd(interrupted -> collector.stopMotorsNow())
         );
     }
 

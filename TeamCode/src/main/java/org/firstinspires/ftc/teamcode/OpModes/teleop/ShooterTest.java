@@ -6,13 +6,12 @@ import com.acmerobotics.dashboard.FtcDashboard;
 import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
 
 import org.firstinspires.ftc.teamcode.Robot;
+import org.firstinspires.ftc.teamcode.mechanisms.FlowerServos;
 import org.firstinspires.ftc.teamcode.mechanisms.Limelight;
-import dev.nextftc.hardware.actuators.NextMotor;
 import dev.nextftc.robot.opmode.BulkReadHook;
 import dev.nextftc.robot.opmode.NextOpMode;
 import dev.nextftc.robot.opmode.NextTeleop;
 import dev.nextftc.robot.triggers.CommandGamepad;
-import dev.nextftc.util.EventLoop;
 
 @NextTeleop(name = "Teste Shooter", group = "Teste")
 public class ShooterTest extends NextOpMode {
@@ -31,29 +30,10 @@ public class ShooterTest extends NextOpMode {
         robot.limelight.initVision(hardwareMap);
     }
 
-    /**
-     * Todo NextMotor criado (inclusive os do Robot.java) se registra num loop ESTÁTICO
-     * (NextMotor.motorEventLoop) que o NextFTC executa a cada ciclo. Motores que não estão na
-     * configuração do Control Hub (drivetrain, coletor) dão erro quando esse loop roda.
-     * Aqui deixamos no loop apenas os motores informados.
-     */
-    private void bindOnly(NextMotor... motors) {
-        EventLoop loop = NextMotor.Companion.getMotorEventLoop();
-        loop.clear();
-        for (NextMotor m : motors) {
-            loop.bind(m::update);
-        }
-    }
-
     @Override
     public void start() {
         // Só os motores do shooter e os 2 motores do coletor são atualizados neste teste
-        bindOnly(
-                robot.launcher.rightLauncher,
-                robot.launcher.leftLauncher,
-                robot.collector.collectMotor1,
-                robot.collector.collectMotor2
-        );
+        robot.bindMechanismMotorsOnly();
 
         // A: liga/desliga o flywheel (segue o RPM manual ou interpolado da Limelight)
         driver.a().toggleOnTrue(
@@ -63,6 +43,15 @@ public class ShooterTest extends NextOpMode {
 
         // Left Bumper: alterna entre RPM manual (calibração) e RPM automático (InterpolatingMap)
         driver.leftBumper().onTrue(instant(() -> useLimelightRpm = !useLimelightRpm));
+
+        // Right Bumper (R1): alterna rampa da flor (mesmo toggle do MainTeleop: Left + Right CR temporizado)
+        driver.rightBumper().onTrue(robot.flowerServos.toggleRamp());
+
+        // R2 / L2: ajuste manual do CRServo (flowerServoRight) para testar sentido e curso (para ao soltar)
+        driver.rightTrigger().isOver(0.2)
+                .whileTrue(robot.flowerServos.manualCrServoCommand(() -> FlowerServos.CR_DEPLOY_POWER));
+        driver.leftTrigger().isOver(0.2)
+                .whileTrue(robot.flowerServos.manualCrServoCommand(() -> FlowerServos.CR_RETURN_POWER));
 
         // B: liga/desliga os 2 motores do coletor juntos no mesmo comando
         driver.b().toggleOnTrue(
@@ -111,6 +100,9 @@ public class ShooterTest extends NextOpMode {
         packet.put("RPM Encoder Media", avgRpm);
         packet.put("Erro RPM", errorRpm);
         packet.put("Potencia Aplicada", power);
+        packet.put("Flor/Abaixada (1=SIM)", robot.flowerServos.isRampDeployed() ? 1.0 : 0.0);
+        packet.put("Flor/LeftCRPower", robot.flowerServos.rampServo1.getPower());
+        packet.put("Flor/RightCRPower", robot.flowerServos.rampServo2.getPower());
         shotTracker.update(activeTarget, avgRpm);
         shotTracker.addToPacket(packet);
         dashboard.sendTelemetryPacket(packet);
@@ -137,12 +129,19 @@ public class ShooterTest extends NextOpMode {
         telemetry.addData("Coletor (M1 / M2)", "%.2f / %.2f",
                 robot.collector.collectMotor1.getThrottle(),
                 robot.collector.collectMotor2.getThrottle());
+        telemetry.addData("Flor (R1=Toggle | R2/L2=CR)", "%s | LeftCR=%.2f | RightCR=%.2f | T=%.0f/%.0fms",
+                robot.flowerServos.isRampDeployed() ? "ABAIXADA" : "LEVANTADA",
+                robot.flowerServos.rampServo1.getPower(),
+                robot.flowerServos.rampServo2.getPower(),
+                FlowerServos.CR_DEPLOY_TIME_MS,
+                FlowerServos.CR_RETURN_TIME_MS);
         shotTracker.addToTelemetry(telemetry);
         telemetry.update();
     }
 
     @Override
     public void end() {
+        robot.flowerServos.stopCrServoIfRunning();
         robot.limelight.stopVision();
 
         // Garante que o último comando de potência seja zero
@@ -150,17 +149,13 @@ public class ShooterTest extends NextOpMode {
         robot.launcher.rightLauncher.update();
         robot.launcher.leftLauncher.update();
 
+        robot.collector.resetLoaded();
         robot.collector.collectMotor1.setThrottle(0.0);
         robot.collector.collectMotor1.update();
         robot.collector.collectMotor2.setThrottle(0.0);
         robot.collector.collectMotor2.update();
 
         // Restaura TODOS os motores do Robot no loop, para o MainTeleop continuar funcionando
-        bindOnly(
-                robot.drivetrain.leftFront, robot.drivetrain.rightFront,
-                robot.drivetrain.leftBack, robot.drivetrain.rightBack,
-                robot.collector.collectMotor1, robot.collector.collectMotor2,
-                robot.launcher.rightLauncher, robot.launcher.leftLauncher
-        );
+        robot.restoreAllMotors();
     }
 }

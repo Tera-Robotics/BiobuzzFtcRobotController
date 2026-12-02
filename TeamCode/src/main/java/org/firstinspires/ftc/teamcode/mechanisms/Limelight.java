@@ -30,7 +30,8 @@ public class Limelight implements Mechanism {
     public static boolean INVERT_TY = true;
     public static boolean INVERT_TX = true;
 
-    public static int PIPELINE_APRILTAG = 0;
+    public static int RED_PIPELINE_APRILTAG = 0;
+    public static int BLUE_PIPELINE_APRILTAG = 3;
     public static int POLL_RATE_HZ = 100;
 
     public enum TagGroupMode {
@@ -39,10 +40,14 @@ public class Limelight implements Mechanism {
         ONLY_GROUP_2
     }
 
-    // Grupos da hive que balança: 30,33 (lado 1) e 34,37 (lado 2)
+    // Grupos da hive que balança: Red (30,33 / 34,37) ou Blue (38,41 / 42,45)
     public static TagGroupMode TAG_GROUP_MODE = TagGroupMode.AUTO_HIGHEST;
-    public static String GROUP_1_TAG_IDS = "30,33";
-    public static String GROUP_2_TAG_IDS = "34,37";
+    public static boolean USE_BLUE_TAGS = false;
+    public static String RED_GROUP_1_TAG_IDS = "30,33";
+    public static String RED_GROUP_2_TAG_IDS = "34,37";
+
+    public static String BLUE_GROUP_1_TAG_IDS = "38,41";
+    public static String BLUE_GROUP_2_TAG_IDS = "42,45";
 
     // Histerese para evitar troca constante de tag/grupo quando áreas ou ângulos oscilam
     public static double TAG_SWITCH_AREA_RATIO = 1.25;
@@ -94,6 +99,7 @@ public class Limelight implements Mechanism {
 
     private int lastTagId = -1;
     private int lastActiveGroup = 0;
+    private int lastRequestedPipeline = -1;
     private int lastPipelineIndex = -1;
     private String lastPipelineType = "";
     private boolean lastRawValid = false;
@@ -116,6 +122,7 @@ public class Limelight implements Mechanism {
      */
     public void initVision(HardwareMap hardwareMap) {
         resetMeasurementState();
+        syncAllGroupsIfChanged();
         if (hardwareMap == null) {
             visionEnabled = false;
             nextLimelight = null;
@@ -132,8 +139,10 @@ public class Limelight implements Mechanism {
         Limelight3A device = cameras.get(0);
         nextLimelight = new NextLimelight(() -> device);
         nextLimelight.setPollRate(POLL_RATE_HZ);
-        if (PIPELINE_APRILTAG >= 0) {
-            nextLimelight.setPipeline(PIPELINE_APRILTAG);
+        int desiredPipeline = getActivePipelineIndex();
+        lastRequestedPipeline = desiredPipeline;
+        if (desiredPipeline >= 0) {
+            nextLimelight.setPipeline(desiredPipeline);
         }
         nextLimelight.start();
         lastPipelineSwitchAttemptMs = System.currentTimeMillis();
@@ -188,6 +197,7 @@ public class Limelight implements Mechanism {
         usingMemoryFallback = false;
         lastTagId = -1;
         lastActiveGroup = 0;
+        lastRequestedPipeline = -1;
         lastPipelineIndex = -1;
         lastPipelineType = "";
         lastRawValid = false;
@@ -255,13 +265,18 @@ public class Limelight implements Mechanism {
         lastPipelineType = result.getPipelineType() != null ? result.getPipelineType() : "";
         lastRawValid = result.isValid();
 
-        if (PIPELINE_APRILTAG >= 0 && lastPipelineIndex != PIPELINE_APRILTAG) {
+        int desiredPipeline = getActivePipelineIndex();
+        if (desiredPipeline != lastRequestedPipeline) {
+            lastRequestedPipeline = desiredPipeline;
+            lastPipelineSwitchAttemptMs = 0L;
+        }
+        if (desiredPipeline >= 0 && lastPipelineIndex != desiredPipeline) {
             long now = System.currentTimeMillis();
             if (now - lastPipelineSwitchAttemptMs >= 1000L) {
                 lastPipelineSwitchAttemptMs = now;
-                nextLimelight.setPipeline(PIPELINE_APRILTAG);
+                nextLimelight.setPipeline(desiredPipeline);
             }
-            diagnosticStatus = "TROCA_PIPE_" + lastPipelineIndex + "_PARA_" + PIPELINE_APRILTAG;
+            diagnosticStatus = "TROCA_PIPE_" + lastPipelineIndex + "_PARA_" + desiredPipeline;
             handleLostTarget();
             return;
         }
@@ -271,6 +286,8 @@ public class Limelight implements Mechanism {
             handleLostTarget();
             return;
         }
+
+        syncAllGroupsIfChanged();
 
         if (!awaitingFreshFrame && isNewFrame) {
             updateVisibleTagHistory(result);
@@ -333,10 +350,14 @@ public class Limelight implements Mechanism {
 
     private void updateVisibleTagHistory(LLResult result) {
         liveVisibleTagIds.clear();
+        boolean noGroupFilter = group1TagIds.isEmpty() && group2TagIds.isEmpty();
         List<LLResultTypes.FiducialResult> fiducials = result.getFiducialResults();
         if (fiducials != null) {
             for (LLResultTypes.FiducialResult fiducial : fiducials) {
-                liveVisibleTagIds.add(fiducial.getFiducialId());
+                int id = fiducial.getFiducialId();
+                if (noGroupFilter || group1TagIds.contains(id) || group2TagIds.contains(id)) {
+                    liveVisibleTagIds.add(id);
+                }
             }
         }
         seenTagIdsSinceReset.addAll(liveVisibleTagIds);
@@ -364,9 +385,21 @@ public class Limelight implements Mechanism {
         }
     }
 
+    public static int getActivePipelineIndex() {
+        return USE_BLUE_TAGS ? BLUE_PIPELINE_APRILTAG : RED_PIPELINE_APRILTAG;
+    }
+
+    public static String getActiveGroup1TagIds() {
+        return USE_BLUE_TAGS ? BLUE_GROUP_1_TAG_IDS : RED_GROUP_1_TAG_IDS;
+    }
+
+    public static String getActiveGroup2TagIds() {
+        return USE_BLUE_TAGS ? BLUE_GROUP_2_TAG_IDS : RED_GROUP_2_TAG_IDS;
+    }
+
     private void syncAllGroupsIfChanged() {
-        lastGroup1Spec = parseTagGroupSpec(GROUP_1_TAG_IDS, lastGroup1Spec, group1TagIds);
-        lastGroup2Spec = parseTagGroupSpec(GROUP_2_TAG_IDS, lastGroup2Spec, group2TagIds);
+        lastGroup1Spec = parseTagGroupSpec(getActiveGroup1TagIds(), lastGroup1Spec, group1TagIds);
+        lastGroup2Spec = parseTagGroupSpec(getActiveGroup2TagIds(), lastGroup2Spec, group2TagIds);
     }
 
     private String parseTagGroupSpec(String rawSpec, String previousSpec, Set<Integer> targetSet) {
@@ -397,7 +430,7 @@ public class Limelight implements Mechanism {
     }
 
     /**
-     * Separa as tags da hive entre Grupo 1 (30-33) e Grupo 2 (34-37).
+     * Separa as tags da hive entre Grupo 1 e Grupo 2.
      * Se enxergar ambos ao mesmo tempo, escolhe o grupo mais alto (maior ty efetivo)
      * e ignora completamente as tags do lado abaixado.
      */
